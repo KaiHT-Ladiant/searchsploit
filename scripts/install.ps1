@@ -11,7 +11,7 @@
   Portable / winget zip (searchsploit.exe next to this script):
     - skip pip
     - clone Exploit-DB (unless -SkipClone)
-    - write RC
+    - write RC next to searchsploit.exe AND %USERPROFILE%\.searchsploit_rc
     - optionally add the portable folder to user PATH
 .PARAMETER ExploitDbPath
   Destination for the exploitdb git clone. Default: C:\exploitdb
@@ -68,14 +68,6 @@ if (-not $IsPortable) {
         Pop-Location
     }
 }
-else {
-    # Keep a local RC template next to the EXE for reference.
-    $bundledRc = Join-Path $ScriptDir ".searchsploit_rc"
-    if (-not (Test-Path $bundledRc)) {
-        Write-Host "    Note: .searchsploit_rc template missing next to EXE (user RC will still be written)."
-    }
-}
-
 if (-not $SkipClone) {
     Write-Host "==> Cloning Exploit-DB (this can take a long time / several GB)" -ForegroundColor Cyan
     if (-not (Test-Path (Join-Path $ExploitDbPath ".git"))) {
@@ -96,7 +88,6 @@ if (-not $SkipClone) {
     }
 }
 
-Write-Host "==> Writing $($env:USERPROFILE)\.searchsploit_rc" -ForegroundColor Cyan
 $edbPosix = ($ExploitDbPath -replace "\\", "/")
 $papersPosix = ($PapersPath -replace "\\", "/")
 $rc = @"
@@ -124,7 +115,18 @@ name_array+=("Paper")
 git_array+=("https://gitlab.com/exploit-database/exploitdb-papers.git")
 package_array+=("exploitdb-papers")
 "@
-Set-Content -Path (Join-Path $env:USERPROFILE ".searchsploit_rc") -Value $rc -Encoding UTF8
+
+# Always write the user RC. Frozen/portable EXE also reads the sidecar next to
+# searchsploit.exe (zip ships a template with C:/exploitdb), so overwrite that too.
+$userRc = Join-Path $env:USERPROFILE ".searchsploit_rc"
+Write-Host "==> Writing $userRc" -ForegroundColor Cyan
+Set-Content -Path $userRc -Value $rc -Encoding UTF8
+
+if ($IsPortable) {
+    $sidecarRc = Join-Path $ScriptDir ".searchsploit_rc"
+    Write-Host "==> Writing portable sidecar $sidecarRc" -ForegroundColor Cyan
+    Set-Content -Path $sidecarRc -Value $rc -Encoding UTF8
+}
 
 if ($AddToPath) {
     $pathDir = if ($IsPortable) { $ScriptDir } else { Join-Path $RepoRoot "scripts" }

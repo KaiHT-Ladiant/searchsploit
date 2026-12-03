@@ -33,23 +33,25 @@ class Database:
 def candidate_rc_paths() -> List[Path]:
     """Locations checked for .searchsploit_rc, in priority order."""
     paths: List[Path] = []
+
+    # Explicit env override always wins.
+    env = os.environ.get("SEARCHSPLOIT_RC")
+    if env:
+        paths.append(Path(env))
+
+    # User-edited RC should beat the portable zip template next to the EXE.
     home = Path.home()
     paths.append(home / ".searchsploit_rc")
     paths.append(home / ".local" / ".searchsploit_rc")
+
+    # Frozen (PyInstaller): sidecar RC shipped in the portable/winget zip.
+    if getattr(sys, "frozen", False):
+        paths.append(Path(sys.executable).resolve().parent / ".searchsploit_rc")
 
     # Package-bundled / repo-local templates
     pkg_dir = Path(__file__).resolve().parent
     paths.append(pkg_dir / "data" / ".searchsploit_rc")
     paths.append(pkg_dir.parent / ".searchsploit_rc")
-
-    # Frozen (PyInstaller) next to executable
-    if getattr(sys, "frozen", False):
-        paths.insert(0, Path(sys.executable).resolve().parent / ".searchsploit_rc")
-
-    # Explicit env override
-    env = os.environ.get("SEARCHSPLOIT_RC")
-    if env:
-        paths.insert(0, Path(env))
 
     return paths
 

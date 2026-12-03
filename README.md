@@ -25,11 +25,12 @@ winget install KaiHT-Ladiant.SearchSploit
 winget은 CLI(`searchsploit.exe`)만 설치합니다. Exploit-DB clone + RC 설정은 한 번 더 필요합니다:
 
 ```powershell
-# 릴리스 zip에 포함된 install.ps1, 또는 이 저장소의 scripts\install.ps1
+# 릴리스 zip에 포함된 install.ps1 (EXE 옆 .searchsploit_rc 도 함께 갱신)
 .\install.ps1 -ExploitDbPath C:\exploitdb
 # 또는 수동:
 # git clone --depth 1 https://gitlab.com/exploit-database/exploitdb.git C:\exploitdb
 # %USERPROFILE%\.searchsploit_rc 의 path_array 를 C:/exploitdb 로 맞춤
+# (portable EXE는 USERPROFILE RC를 우선하고, 없으면 EXE 옆 .searchsploit_rc 사용)
 ```
 
 등록 PR: https://github.com/microsoft/winget-pkgs/pull/489660  

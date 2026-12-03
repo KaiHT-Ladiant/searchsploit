@@ -15,6 +15,21 @@ def test_load_databases_from_rc(rc_path: Path, fixture_root: Path):
     assert databases[0].exists()
 
 
+def test_candidate_rc_order_prefers_home_over_sidecar(monkeypatch, tmp_path: Path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("SEARCHSPLOIT_RC", raising=False)
+    monkeypatch.setattr(config.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(config.sys, "executable", str(tmp_path / "bin" / "searchsploit.exe"))
+
+    paths = config.candidate_rc_paths()
+    home_rc = home / ".searchsploit_rc"
+    sidecar = tmp_path / "bin" / ".searchsploit_rc"
+    assert paths.index(home_rc) < paths.index(sidecar)
+
+
 def test_write_rc(tmp_path: Path):
     dest = tmp_path / ".searchsploit_rc"
     edb = tmp_path / "exploitdb"
