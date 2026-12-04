@@ -104,8 +104,10 @@ function Install-RepoTree {
         return
     }
 
-    $parent = Split-Path $DestPath
-    if ($parent) {
+    # Ensure parent exists, but never try to create a drive root (e.g. "C:\"),
+    # which New-Item rejects as an invalid path format on Windows.
+    $parent = Split-Path -Parent $DestPath
+    if ($parent -and $parent -notmatch '^[A-Za-z]:\\?$') {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
 
