@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import OrderedDict
+from pathlib import Path
 from typing import List, Optional
 
 from searchsploit import __version__
@@ -114,7 +115,18 @@ def build_parser() -> argparse.ArgumentParser:
         "-u",
         "--update",
         action="store_true",
-        help="Check for and install exploitdb git updates.",
+        help="Update local Exploit-DB (git pull, or zip re-download if not a git clone).",
+    )
+    parser.add_argument(
+        "--setup",
+        action="store_true",
+        help="Download Exploit-DB + write .searchsploit_rc (git NOT required).",
+    )
+    parser.add_argument(
+        "--db-path",
+        metavar="DIR",
+        default=None,
+        help="Exploit-DB destination for --setup (default: C:\\exploitdb on Windows).",
     )
     parser.add_argument(
         "-w",
@@ -189,9 +201,13 @@ def _load_dbs_or_exit():
     if not databases:
         print(
             "ERROR: No Exploit-DB CSV databases found.\n"
-            "Clone the official repo and point .searchsploit_rc at it:\n"
-            "  git clone https://gitlab.com/exploit-database/exploitdb.git C:\\exploitdb\n"
-            "Or run: .\\scripts\\install.ps1",
+            "\n"
+            "This Windows build ships the search tool only (not the multi-GB DB).\n"
+            "On Linux, distro packages usually install Exploit-DB for you.\n"
+            "\n"
+            "One-time setup (git NOT required):\n"
+            "  searchsploit --setup\n"
+            "  # or: .\\install.ps1 -ExploitDbPath C:\\exploitdb",
             file=sys.stderr,
         )
         return None
@@ -267,19 +283,27 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = parser.parse_args(argv)
 
+    if args.setup:
+        dest = Path(args.db_path) if args.db_path else None
+        return actions.setup_databases(dest)
+
     # Update does not require existing CSVs (user may fix paths after),
     # but still needs RC. Fall back to listing unique paths from RC even if empty.
     if args.update:
         try:
             databases = config.load_databases()
-        except FileNotFoundError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 2
+        except FileNotFoundError:
+            print("[!] No RC/DB yet — running setup first.")
+            code = actions.setup_databases(Path(args.db_path) if args.db_path else None)
+            if code != 0:
+                return code
+            databases = config.load_databases()
         if not databases:
-            # Try to update paths referenced in RC even if CSV missing
-            print("[!] No local CSV databases detected; nothing to update.")
-            print("    Clone Exploit-DB first (see scripts\\install.ps1).")
-            return 1
+            print("[!] No local CSV databases detected — running setup.")
+            code = actions.setup_databases(Path(args.db_path) if args.db_path else None)
+            if code != 0:
+                return code
+            databases = config.load_databases()
         return actions.update_databases(databases)
 
     databases = _load_dbs_or_exit()

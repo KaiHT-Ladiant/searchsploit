@@ -1,28 +1,32 @@
 <#
 .SYNOPSIS
-  Install SearchSploit for Windows: deps, Exploit-DB clone, RC, optional PATH.
+  Install SearchSploit for Windows: deps, Exploit-DB download, RC, optional PATH.
 .DESCRIPTION
   Source checkout:
     - pip install the local package
-    - clone https://gitlab.com/exploit-database/exploitdb.git (large!)
+    - download Exploit-DB (git clone if available, otherwise GitLab zip)
     - write %USERPROFILE%\.searchsploit_rc
     - optionally add scripts\ to user PATH
 
   Portable / winget zip (searchsploit.exe next to this script):
     - skip pip
-    - clone Exploit-DB (unless -SkipClone)
+    - download Exploit-DB (git optional — zip fallback)
     - write RC next to searchsploit.exe AND %USERPROFILE%\.searchsploit_rc
     - optionally add the portable folder to user PATH
+
+  Note: winget/portable packages ship the CLI only (like a search front-end).
+  The multi-GB Exploit-DB dataset is fetched separately — same idea as Linux
+  where distro packages (e.g. Kali `exploitdb`) install the DB for you.
 .PARAMETER ExploitDbPath
-  Destination for the exploitdb git clone. Default: C:\exploitdb
+  Destination for the exploitdb tree. Default: C:\exploitdb
 .PARAMETER Papers
-  Also clone exploitdb-papers.
+  Also download exploitdb-papers.
 .PARAMETER SkipClone
   Only install the tool and write RC (assumes DB already present).
 .PARAMETER AddToPath
   Prepend scripts\ (source) or this portable folder to the user PATH.
-.PARAMETER InstallGit
-  If git is missing, try `winget install Git.Git` before cloning.
+.PARAMETER PreferZip
+  Force GitLab zip download even when git is available.
 #>
 [CmdletBinding()]
 param(
@@ -31,7 +35,7 @@ param(
     [switch]$Papers,
     [switch]$SkipClone,
     [switch]$AddToPath,
-    [switch]$InstallGit
+    [switch]$PreferZip
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +43,11 @@ $ScriptDir = $PSScriptRoot
 $RepoRoot = Split-Path -Parent $ScriptDir
 $PortableExe = Join-Path $ScriptDir "searchsploit.exe"
 $IsPortable = Test-Path $PortableExe
+
+$ExploitDbGit = "https://gitlab.com/exploit-database/exploitdb.git"
+$ExploitDbZip = "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
+$PapersGit = "https://gitlab.com/exploit-database/exploitdb-papers.git"
+$PapersZip = "https://gitlab.com/exploit-database/exploitdb-papers/-/archive/main/exploitdb-papers-main.zip"
 
 function Test-Command($Name) {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
@@ -60,45 +69,77 @@ function Find-GitExe {
     return $null
 }
 
-function Refresh-PathFromMachine {
-    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
-    $user = [Environment]::GetEnvironmentVariable("Path", "User")
-    $env:Path = @($machine, $user) -join ";"
+function Get-Downloader {
+    if (Test-Command "curl.exe") { return "curl" }
+    return "iwr"
 }
 
-function Ensure-Git {
-    param([switch]$TryWinget)
+function Download-File([string]$Url, [string]$OutFile) {
+    Write-Host "    Downloading: $Url"
+    $dl = Get-Downloader
+    if ($dl -eq "curl") {
+        & curl.exe -L --fail --retry 3 --retry-delay 2 -o $OutFile $Url
+        if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
+    }
+    else {
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
+    }
+}
 
-    $git = Find-GitExe
-    if ($git) {
-        $dir = Split-Path $git
-        if ($env:Path -notlike "*$dir*") {
-            $env:Path = "$dir;$env:Path"
-        }
-        return $git
+function Install-RepoTree {
+    param(
+        [string]$DestPath,
+        [string]$GitUrl,
+        [string]$ZipUrl,
+        [string]$Label,
+        [string]$GitExe
+    )
+
+    if (Test-Path (Join-Path $DestPath "files_exploits.csv")) {
+        Write-Host "    Already present: $DestPath"
+        return
+    }
+    if (Test-Path (Join-Path $DestPath ".git")) {
+        Write-Host "    Already cloned: $DestPath (run searchsploit -u to update)"
+        return
     }
 
-    if ($TryWinget -and (Test-Command "winget")) {
-        Write-Host "==> git not found; installing Git for Windows via winget" -ForegroundColor Cyan
-        winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
-        Refresh-PathFromMachine
-        $git = Find-GitExe
-        if ($git) {
-            $dir = Split-Path $git
-            $env:Path = "$dir;$env:Path"
-            return $git
-        }
+    $parent = Split-Path $DestPath
+    if ($parent) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
 
-    return $null
+    $useGit = (-not $PreferZip) -and $GitExe
+    if ($useGit) {
+        Write-Host "    Cloning $Label via git (depth 1)..."
+        & $GitExe clone --depth 1 $GitUrl $DestPath
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed for $Label" }
+        return
+    }
+
+    Write-Host "    Fetching $Label via zip (git not required)..."
+    $tmpRoot = Join-Path $env:TEMP ("searchsploit-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+    try {
+        $zipPath = Join-Path $tmpRoot "repo.zip"
+        Download-File $ZipUrl $zipPath
+        Expand-Archive -Path $zipPath -DestinationPath $tmpRoot -Force
+        $extracted = Get-ChildItem -Path $tmpRoot -Directory | Select-Object -First 1
+        if (-not $extracted) { throw "Zip extract produced no folder for $Label" }
+        if (Test-Path $DestPath) { Remove-Item -Recurse -Force $DestPath }
+        Move-Item -Path $extracted.FullName -Destination $DestPath
+    }
+    finally {
+        Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "==> SearchSploit for Windows installer" -ForegroundColor Cyan
 if ($IsPortable) {
-    Write-Host "    Mode: portable (found searchsploit.exe)"
+    Write-Host "    Mode: portable/winget (CLI + Exploit-DB download in this step)"
 }
 else {
-    Write-Host "    Mode: source (pip editable install)"
+    Write-Host "    Mode: source (pip editable install + Exploit-DB download)"
 }
 
 if (-not $IsPortable -and -not (Test-Command "python")) {
@@ -117,44 +158,25 @@ if (-not $IsPortable) {
     }
 }
 
-$cloned = $false
+$dbReady = $false
 if (-not $SkipClone) {
-    $tryWinget = $InstallGit -or $IsPortable
-    $gitExe = Ensure-Git -TryWinget:$tryWinget
-    if (-not $gitExe) {
-        Write-Host "[!] git is not available." -ForegroundColor Yellow
-        Write-Host "    Install Git for Windows, then re-run this script," -ForegroundColor Yellow
-        Write-Host "    or: winget install --id Git.Git -e" -ForegroundColor Yellow
-        Write-Host "    or: .\install.ps1 -SkipClone -ExploitDbPath $ExploitDbPath" -ForegroundColor Yellow
-        Write-Host "    Continuing without cloning Exploit-DB (RC will still be written)." -ForegroundColor Yellow
+    Write-Host "==> Fetching Exploit-DB (large download; several GB possible)" -ForegroundColor Cyan
+    $git = Find-GitExe
+    if ($git) {
+        Write-Host "    git available: $git (preferred for smaller/faster clone)"
     }
     else {
-        Write-Host "==> Cloning Exploit-DB (this can take a long time / several GB)" -ForegroundColor Cyan
-        Write-Host "    Using git: $gitExe"
-        if (-not (Test-Path (Join-Path $ExploitDbPath ".git"))) {
-            $parent = Split-Path $ExploitDbPath
-            if ($parent) {
-                New-Item -ItemType Directory -Force -Path $parent | Out-Null
-            }
-            & $gitExe clone --depth 1 https://gitlab.com/exploit-database/exploitdb.git $ExploitDbPath
-            if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE" }
-            $cloned = $true
-        }
-        else {
-            Write-Host "    Already cloned: $ExploitDbPath (run searchsploit -u to update)"
-            $cloned = $true
-        }
-
-        if ($Papers) {
-            if (-not (Test-Path (Join-Path $PapersPath ".git"))) {
-                & $gitExe clone --depth 1 https://gitlab.com/exploit-database/exploitdb-papers.git $PapersPath
-                if ($LASTEXITCODE -ne 0) { throw "git clone (papers) failed with exit code $LASTEXITCODE" }
-            }
-            else {
-                Write-Host "    Already cloned: $PapersPath"
-            }
-        }
+        Write-Host "    git not found — using GitLab zip download instead (OK)"
     }
+
+    Install-RepoTree -DestPath $ExploitDbPath -GitUrl $ExploitDbGit -ZipUrl $ExploitDbZip -Label "exploitdb" -GitExe $git
+    if ($Papers) {
+        Install-RepoTree -DestPath $PapersPath -GitUrl $PapersGit -ZipUrl $PapersZip -Label "exploitdb-papers" -GitExe $git
+    }
+    $dbReady = Test-Path (Join-Path $ExploitDbPath "files_exploits.csv")
+}
+else {
+    $dbReady = Test-Path (Join-Path $ExploitDbPath "files_exploits.csv")
 }
 
 $edbPosix = ($ExploitDbPath -replace "\\", "/")
@@ -185,8 +207,6 @@ git_array+=("https://gitlab.com/exploit-database/exploitdb-papers.git")
 package_array+=("exploitdb-papers")
 "@
 
-# Always write the user RC. Frozen/portable EXE also reads the sidecar next to
-# searchsploit.exe (zip ships a template with C:/exploitdb), so overwrite that too.
 $userRc = Join-Path $env:USERPROFILE ".searchsploit_rc"
 Write-Host "==> Writing $userRc" -ForegroundColor Cyan
 Set-Content -Path $userRc -Value $rc -Encoding UTF8
@@ -210,14 +230,13 @@ if ($AddToPath) {
 
 Write-Host ""
 Write-Host "Install complete." -ForegroundColor Green
-Write-Host "Try:  searchsploit afd windows local"
+if ($dbReady) {
+    Write-Host "Try:  searchsploit afd windows local"
+}
+else {
+    Write-Host "DB not ready at $ExploitDbPath yet." -ForegroundColor Yellow
+    Write-Host "Re-run without -SkipClone, or place files_exploits.csv under that path."
+}
 Write-Host "Help: searchsploit -h"
 Write-Host "Update DB: searchsploit -u"
-if (-not $SkipClone -and -not $cloned) {
-    Write-Host ""
-    Write-Host "DB not cloned yet. After installing Git:" -ForegroundColor Yellow
-    Write-Host "  .\install.ps1 -ExploitDbPath $ExploitDbPath"
-}
-if ($IsPortable) {
-    Write-Host "Winget users: after 'winget install KaiHT-Ladiant.SearchSploit', still run this script (or clone + write RC) once."
-}
+Write-Host "Re-setup:  searchsploit --setup"
