@@ -16,6 +16,28 @@ Windows 네이티브 Python CLI로 [Exploit Database](https://www.exploit-db.com
 
 ## 빠른 설치
 
+### winget (권장, 등록 진행 중)
+
+```powershell
+winget install KaiHT-Ladiant.SearchSploit
+```
+
+winget은 CLI(`searchsploit.exe`)만 설치합니다. Exploit-DB clone + RC 설정은 한 번 더 필요합니다:
+
+```powershell
+# 릴리스 zip에 포함된 install.ps1 (EXE 옆 .searchsploit_rc 도 함께 갱신)
+.\install.ps1 -ExploitDbPath C:\exploitdb
+# 또는 수동:
+# git clone --depth 1 https://gitlab.com/exploit-database/exploitdb.git C:\exploitdb
+# %USERPROFILE%\.searchsploit_rc 의 path_array 를 C:/exploitdb 로 맞춤
+# (portable EXE는 USERPROFILE RC를 우선하고, 없으면 EXE 옆 .searchsploit_rc 사용)
+```
+
+등록 PR: https://github.com/microsoft/winget-pkgs/pull/489660  
+(모더레이터 승인 대기. 승인 전에는 `winget install --manifest packaging\winget` 로 로컬 검증 가능)
+
+### 소스 / portable
+
 PowerShell (관리자 불필요):
 
 ```powershell
@@ -85,9 +107,18 @@ pip install -e ".[dev]"
 pyinstaller packaging\searchsploit.spec
 ```
 
-결과물: `dist\searchsploit\searchsploit.exe`  
-또는 `.\packaging\build.ps1` 로 portable zip을 만들 수 있습니다.  
+결과물: `dist\searchsploit.exe`  
+또는 `.\packaging\build.ps1` 로 portable zip(`SearchSploit-windows-x64.zip`)을 만들 수 있습니다.  
 EXE/zip은 검색 도구만 포함하며, Exploit-DB 본문은 `install.ps1`로 별도 clone 합니다.
+
+## 테스트
+
+```powershell
+pip install -e ".[dev]"
+pytest
+# 또는 PowerShell smoke:
+.\scripts\smoke_test.ps1
+```
 
 ## 라이선스
 
