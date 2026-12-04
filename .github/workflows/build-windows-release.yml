@@ -1,0 +1,58 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to update (asset replace)
+        required: true
+        default: v2.0.0
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build portable zip
+        shell: pwsh
+        run: |
+          .\packaging\build.ps1 -OutZip dist\SearchSploit-windows-x64.zip
+          Get-FileHash dist\SearchSploit-windows-x64.zip -Algorithm SHA256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SearchSploit-windows-x64
+          path: dist/SearchSploit-windows-x64.zip
+
+      - name: Publish to GitHub Release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $zip = "dist\SearchSploit-windows-x64.zip"
+          if (-not (Test-Path $zip)) { throw "missing $zip" }
+          gh release upload $tag $zip --repo "${{ github.repository }}" --clobber
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
+          Write-Host "Uploaded $zip to $tag"
+          Write-Host "SHA256=$sha"
+          "SHA256=$sha" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
