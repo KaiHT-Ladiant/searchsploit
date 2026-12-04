@@ -2,21 +2,7 @@
 .SYNOPSIS
   Install SearchSploit for Windows: deps, Exploit-DB download, RC, optional PATH.
 .DESCRIPTION
-  Source checkout:
-    - pip install the local package
-    - download Exploit-DB (git clone if available, otherwise GitLab zip)
-    - write %USERPROFILE%\.searchsploit_rc
-    - optionally add scripts\ to user PATH
-
-  Portable / winget zip (searchsploit.exe next to this script):
-    - skip pip
-    - download Exploit-DB (git optional — zip fallback)
-    - write RC next to searchsploit.exe AND %USERPROFILE%\.searchsploit_rc
-    - optionally add the portable folder to user PATH
-
-  Note: winget/portable packages ship the CLI only (like a search front-end).
-  The multi-GB Exploit-DB dataset is fetched separately — same idea as Linux
-  where distro packages (e.g. Kali `exploitdb`) install the DB for you.
+  Downloads Exploit-DB during setup (Git preferred; zip/BITS fallback — Git not required).
 .PARAMETER ExploitDbPath
   Destination for the exploitdb tree. Default: C:\exploitdb
 .PARAMETER Papers
@@ -26,7 +12,9 @@
 .PARAMETER AddToPath
   Prepend scripts\ (source) or this portable folder to the user PATH.
 .PARAMETER PreferZip
-  Force GitLab zip download even when git is available.
+  Force zip/BITS download even when git is available.
+.PARAMETER InstallGit
+  If git is missing, try `winget install Git.Git` before cloning.
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +23,8 @@ param(
     [switch]$Papers,
     [switch]$SkipClone,
     [switch]$AddToPath,
-    [switch]$PreferZip
+    [switch]$PreferZip,
+    [switch]$InstallGit
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,17 +34,25 @@ $PortableExe = Join-Path $ScriptDir "searchsploit.exe"
 $IsPortable = Test-Path $PortableExe
 
 $ExploitDbGit = "https://gitlab.com/exploit-database/exploitdb.git"
-$ExploitDbZip = "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
+$ExploitDbZips = @(
+    "https://gitlab.com/api/v4/projects/exploit-database%2Fexploitdb/repository/archive.zip?sha=main",
+    "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
+)
 $PapersGit = "https://gitlab.com/exploit-database/exploitdb-papers.git"
-$PapersZip = "https://gitlab.com/exploit-database/exploitdb-papers/-/archive/main/exploitdb-papers-main.zip"
+$PapersZips = @(
+    "https://gitlab.com/api/v4/projects/exploit-database%2Fexploitdb-papers/repository/archive.zip?sha=main",
+    "https://gitlab.com/exploit-database/exploitdb-papers/-/archive/main/exploitdb-papers-main.zip"
+)
 
-function Test-Command($Name) {
+function Test-Command([string]$Name) {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
 }
 
 function Find-GitExe {
     $cmd = Get-Command git -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
+    if ($cmd -and $cmd.Source -notmatch '\\Windows\\System32\\') {
+        return $cmd.Source
+    }
 
     $candidates = @(
         (Join-Path ${env:ProgramFiles} "Git\cmd\git.exe"),
@@ -64,33 +61,130 @@ function Find-GitExe {
     ) | Where-Object { $_ }
 
     foreach ($path in $candidates) {
-        if (Test-Path $path) { return $path }
+        if (Test-Path -LiteralPath $path) { return $path }
     }
     return $null
 }
 
-function Get-Downloader {
-    if (Test-Command "curl.exe") { return "curl" }
-    return "iwr"
+function Refresh-PathFromMachine {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = @($machine, $user) -join ";"
 }
 
-function Download-File([string]$Url, [string]$OutFile) {
-    Write-Host "    Downloading: $Url"
-    $dl = Get-Downloader
-    if ($dl -eq "curl") {
-        & curl.exe -L --fail --retry 3 --retry-delay 2 -o $OutFile $Url
-        if ($LASTEXITCODE -ne 0) { throw "Download failed: $Url" }
+function Ensure-Git {
+    param([switch]$TryWinget)
+
+    $git = Find-GitExe
+    if ($git) { return $git }
+
+    if ($TryWinget -and (Test-Command "winget")) {
+        Write-Host "==> git not found; installing Git for Windows via winget" -ForegroundColor Cyan
+        winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
+        Refresh-PathFromMachine
+        $git = Find-GitExe
+        if ($git) { return $git }
     }
-    else {
-        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
+    return $null
+}
+
+function Test-IsZipFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $b0 = $fs.ReadByte(); $b1 = $fs.ReadByte()
+        return ($b0 -eq 0x50 -and $b1 -eq 0x4B) # PK
     }
+    finally { $fs.Dispose() }
+}
+
+function Download-File {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$OutFile
+    )
+
+    Write-Host "    Downloading:"
+    Write-Host "      $Url"
+    Write-Host "      -> $OutFile"
+
+    $dir = Split-Path -Parent $OutFile
+    if ($dir) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    if (Test-Path -LiteralPath $OutFile) {
+        Remove-Item -LiteralPath $OutFile -Force
+    }
+
+    $errors = New-Object System.Collections.Generic.List[string]
+
+    # 1) BITS — best for large transfers on Windows
+    try {
+        if (Get-Command Start-BitsTransfer -ErrorAction SilentlyContinue) {
+            Write-Host "    method: BitsTransfer"
+            Start-BitsTransfer -Source $Url -Destination $OutFile -ErrorAction Stop
+            if (Test-IsZipFile $OutFile) { return }
+            $errors.Add("BitsTransfer finished but file is not a zip")
+        }
+    }
+    catch {
+        $errors.Add("BitsTransfer: $($_.Exception.Message)")
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    # 2) curl.exe — avoid $ErrorActionPreference interacting with native stderr
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        Write-Host "    method: curl.exe"
+        $stderrFile = Join-Path $env:TEMP ("searchsploit-curl-" + [guid]::NewGuid().ToString("N") + ".err")
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $args = @(
+                "-L", "--fail", "--retry", "3", "--retry-delay", "2",
+                "--connect-timeout", "30", "--max-time", "0",
+                "--http1.1", "--progress-bar",
+                "-o", $OutFile, $Url
+            )
+            & $curl.Source @args 2>$stderrFile
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevEap
+        }
+
+        $stderrText = ""
+        if (Test-Path -LiteralPath $stderrFile) {
+            $stderrText = (Get-Content -LiteralPath $stderrFile -Raw -ErrorAction SilentlyContinue)
+            Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+        }
+
+        if ($code -eq 0 -and (Test-IsZipFile $OutFile)) { return }
+        $errors.Add("curl exit=$code stderr=$stderrText")
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    # 3) Invoke-WebRequest fallback
+    try {
+        Write-Host "    method: Invoke-WebRequest"
+        Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 0
+        if (Test-IsZipFile $OutFile) { return }
+        $errors.Add("Invoke-WebRequest finished but file is not a zip")
+    }
+    catch {
+        $errors.Add("Invoke-WebRequest: $($_.Exception.Message)")
+        if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue }
+    }
+
+    $detail = ($errors -join " | ")
+    throw "Download failed for '$Url' -> '$OutFile'. Attempts: $detail"
 }
 
 function Install-RepoTree {
     param(
         [string]$DestPath,
         [string]$GitUrl,
-        [string]$ZipUrl,
+        [string[]]$ZipUrls,
         [string]$Label,
         [string]$GitExe
     )
@@ -104,8 +198,7 @@ function Install-RepoTree {
         return
     }
 
-    # Ensure parent exists, but never try to create a drive root (e.g. "C:\"),
-    # which New-Item rejects as an invalid path format on Windows.
+    # Never try to create a drive root (e.g. "C:\") — New-Item rejects it.
     $parent = Split-Path -Parent $DestPath
     if ($parent -and $parent -notmatch '^[A-Za-z]:\\?$') {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -115,7 +208,7 @@ function Install-RepoTree {
     if ($useGit) {
         Write-Host "    Cloning $Label via git (depth 1)..."
         & $GitExe clone --depth 1 $GitUrl $DestPath
-        if ($LASTEXITCODE -ne 0) { throw "git clone failed for $Label" }
+        if ($LASTEXITCODE -ne 0) { throw "git clone failed for $Label (exit $LASTEXITCODE)" }
         return
     }
 
@@ -124,15 +217,28 @@ function Install-RepoTree {
     New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
     try {
         $zipPath = Join-Path $tmpRoot "repo.zip"
-        Download-File $ZipUrl $zipPath
+        $lastError = $null
+        foreach ($url in $ZipUrls) {
+            try {
+                Download-File -Url $url -OutFile $zipPath
+                $lastError = $null
+                break
+            }
+            catch {
+                $lastError = $_
+                Write-Host "    [!] $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+        if ($lastError) { throw $lastError }
+
         Expand-Archive -Path $zipPath -DestinationPath $tmpRoot -Force
         $extracted = Get-ChildItem -Path $tmpRoot -Directory | Select-Object -First 1
         if (-not $extracted) { throw "Zip extract produced no folder for $Label" }
-        if (Test-Path $DestPath) { Remove-Item -Recurse -Force $DestPath }
-        Move-Item -Path $extracted.FullName -Destination $DestPath
+        if (Test-Path -LiteralPath $DestPath) { Remove-Item -Recurse -Force -LiteralPath $DestPath }
+        Move-Item -LiteralPath $extracted.FullName -Destination $DestPath
     }
     finally {
-        Remove-Item -Recurse -Force $tmpRoot -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force -LiteralPath $tmpRoot -ErrorAction SilentlyContinue
     }
 }
 
@@ -162,18 +268,19 @@ if (-not $IsPortable) {
 
 $dbReady = $false
 if (-not $SkipClone) {
-    Write-Host "==> Fetching Exploit-DB (large download; several GB possible)" -ForegroundColor Cyan
-    $git = Find-GitExe
+    Write-Host "==> Fetching Exploit-DB (about ~70MB zip, or git shallow clone)" -ForegroundColor Cyan
+    $tryWinget = $InstallGit -or (-not $PreferZip)
+    $git = Ensure-Git -TryWinget:$tryWinget
     if ($git) {
-        Write-Host "    git available: $git (preferred for smaller/faster clone)"
+        Write-Host "    git: $git"
     }
     else {
-        Write-Host "    git not found — using GitLab zip download instead (OK)"
+        Write-Host "    git not found — using zip/BITS download instead"
     }
 
-    Install-RepoTree -DestPath $ExploitDbPath -GitUrl $ExploitDbGit -ZipUrl $ExploitDbZip -Label "exploitdb" -GitExe $git
+    Install-RepoTree -DestPath $ExploitDbPath -GitUrl $ExploitDbGit -ZipUrls $ExploitDbZips -Label "exploitdb" -GitExe $git
     if ($Papers) {
-        Install-RepoTree -DestPath $PapersPath -GitUrl $PapersGit -ZipUrl $PapersZip -Label "exploitdb-papers" -GitExe $git
+        Install-RepoTree -DestPath $PapersPath -GitUrl $PapersGit -ZipUrls $PapersZips -Label "exploitdb-papers" -GitExe $git
     }
     $dbReady = Test-Path (Join-Path $ExploitDbPath "files_exploits.csv")
 }
