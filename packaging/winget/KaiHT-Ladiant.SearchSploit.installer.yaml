@@ -13,7 +13,7 @@ NestedInstallerFiles:
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/KaiHT-Ladiant/searchsploit/releases/download/v2.0.0/SearchSploit-windows-x64.zip
-  InstallerSha256: 7E8313F31CDDFDC11DCA9D96E189850FD9DF36F1981448A54CF6E521528D55C7
+  InstallerSha256: 1A054DEA3DD7D37093D9DEDE9D5EB5C4264D7DC8A5459C886DCDA43DFEB63A3D
 ManifestType: installer
 ManifestVersion: 1.6.0
 ReleaseDate: 2026-12-04
