@@ -11,8 +11,11 @@ Windows 네이티브 Python CLI로 [Exploit Database](https://www.exploit-db.com
 
 - Windows 10/11
 - Python 3.9+ (소스 설치 시) / portable·winget 빌드는 EXE만으로 동작
-- Git (DB clone / `searchsploit -u`). 없으면 `install.ps1`이 winget으로 Git 설치를 시도하거나, clone만 건너뛰고 RC를 기록합니다.
-- 디스크: Exploit-DB 전체 clone은 **수 GB** 수준일 수 있음
+- Exploit-DB 데이터셋 (별도). **Git은 필수가 아닙니다** — `install.ps1`이 없으면 GitLab zip으로 받습니다. (`searchsploit -u` 갱신만 git clone 기준)
+- 디스크: Exploit-DB는 **수 GB** 수준일 수 있음
+
+> Linux(Kali 등)는 `exploitdb` 패키지가 검색 도구 + DB를 같이 넣는 경우가 많습니다.  
+> Windows winget/portable은 **검색 CLI만** 배포하고, DB는 한 번 `install.ps1`로 받습니다.
 
 ## 빠른 설치
 
@@ -22,15 +25,14 @@ Windows 네이티브 Python CLI로 [Exploit Database](https://www.exploit-db.com
 winget install KaiHT-Ladiant.SearchSploit
 ```
 
-winget은 CLI(`searchsploit.exe`)만 설치합니다. Exploit-DB clone + RC 설정은 한 번 더 필요합니다:
+winget/portable은 CLI만 넣고, **Exploit-DB(수 GB)는 설치 시 같이 받습니다** (Git 불필요):
 
 ```powershell
-# 릴리스 zip에 포함된 install.ps1 (EXE 옆 .searchsploit_rc 도 함께 갱신)
-.\install.ps1 -ExploitDbPath C:\exploitdb
-# 또는 수동:
-# git clone --depth 1 https://gitlab.com/exploit-database/exploitdb.git C:\exploitdb
-# %USERPROFILE%\.searchsploit_rc 의 path_array 를 C:/exploitdb 로 맞춤
-# (portable EXE는 USERPROFILE RC를 우선하고, 없으면 EXE 옆 .searchsploit_rc 사용)
+# 방법 A: EXE가 이미 PATH에 있으면
+searchsploit --setup
+
+# 방법 B: 릴리스 zip의 install.ps1 (DB 다운로드 + RC 작성)
+.\install.ps1 -ExploitDbPath C:\exploitdb -AddToPath
 ```
 
 등록 PR: https://github.com/microsoft/winget-pkgs/pull/489660  

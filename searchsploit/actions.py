@@ -6,13 +6,22 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 import webbrowser
+import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
+from searchsploit import config
 from searchsploit.config import Database
 from searchsploit.csvdb import ExploitRecord, find_by_id
+
+EXPLOITDB_GIT = "https://gitlab.com/exploit-database/exploitdb.git"
+EXPLOITDB_ZIP = (
+    "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
+)
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -147,13 +156,104 @@ def _git_default_branch(repo: Path) -> str:
     return "main"
 
 
-def update_databases(databases: Sequence[Database]) -> int:
-    if shutil.which("git") is None:
-        print("[!] git is not available on PATH. Install Git for Windows first.")
-        return 1
+def _download(url: str, dest: Path) -> None:
+    print(f"[i] Downloading {url}")
+    with urllib.request.urlopen(url) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out)
 
+
+def _extract_zip_root(zip_path: Path, dest: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="searchsploit-db-") as tmp:
+        tmp_path = Path(tmp)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmp_path)
+        children = [p for p in tmp_path.iterdir() if p.is_dir()]
+        if not children:
+            raise RuntimeError(f"Zip contained no directory: {zip_path}")
+        extracted = children[0]
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(extracted), str(dest))
+
+
+def install_exploitdb(
+    dest: Path,
+    *,
+    prefer_git: bool = True,
+    force: bool = False,
+) -> int:
+    """Install Exploit-DB under dest via git clone (if available) or GitLab zip."""
+    csv_path = dest / "files_exploits.csv"
+    if csv_path.is_file() and not force:
+        print(f"[i] Exploit-DB already present: {dest}")
+        return 0
+
+    git = shutil.which("git") if prefer_git else None
+    if git:
+        print(f"[i] Cloning Exploit-DB (depth 1) into {dest}")
+        if dest.exists() and force:
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            [git, "clone", "--depth", "1", EXPLOITDB_GIT, str(dest)],
+            check=False,
+        )
+        if result.returncode != 0:
+            print("[!] git clone failed; falling back to zip download.")
+        elif csv_path.is_file():
+            print("[i] Clone complete.")
+            return 0
+
+    print(f"[i] Downloading Exploit-DB zip into {dest} (git not required)")
+    print("    This can take a while and use several GB of disk.")
+    with tempfile.TemporaryDirectory(prefix="searchsploit-zip-") as tmp:
+        zip_path = Path(tmp) / "exploitdb.zip"
+        try:
+            _download(EXPLOITDB_ZIP, zip_path)
+            _extract_zip_root(zip_path, dest)
+        except Exception as exc:  # noqa: BLE001 - surface download errors to user
+            print(f"[!] Failed to download/extract Exploit-DB: {exc}")
+            return 1
+
+    if not csv_path.is_file():
+        print(f"[!] Download finished but {csv_path} is missing.")
+        return 1
+    print("[i] Exploit-DB install complete.")
+    return 0
+
+
+def setup_databases(
+    exploitdb_path: Optional[Path] = None,
+    *,
+    papers_path: Optional[Path] = None,
+    force: bool = False,
+) -> int:
+    """One-shot setup: fetch Exploit-DB + write .searchsploit_rc (git optional)."""
+    edb = Path(exploitdb_path or (Path("C:/exploitdb") if sys.platform == "win32" else Path.home() / "exploitdb"))
+    papers = Path(
+        papers_path
+        or (Path("C:/exploitdb-papers") if sys.platform == "win32" else Path.home() / "exploitdb-papers")
+    )
+    code = install_exploitdb(edb, force=force)
+    if code != 0:
+        return code
+
+    rc = config.write_rc(edb, papers)
+    print(f"[i] Wrote RC: {rc}")
+    if getattr(sys, "frozen", False):
+        sidecar = Path(sys.executable).resolve().parent / ".searchsploit_rc"
+        config.write_rc(edb, papers, dest=sidecar)
+        print(f"[i] Wrote portable sidecar RC: {sidecar}")
+    print("[i] Setup done. Try: searchsploit afd windows local")
+    return 0
+
+
+def update_databases(databases: Sequence[Database]) -> int:
     seen_paths = set()
     status = 0
+    git = shutil.which("git")
+
     for database in databases:
         root = database.path
         key = str(root.resolve())
@@ -162,25 +262,25 @@ def update_databases(databases: Sequence[Database]) -> int:
         seen_paths.add(key)
 
         print(f"[i] Path: {root}")
-        print(f"[i] Git Pulling: {database.name} ~ {root}")
 
-        if not (root / ".git").exists():
-            if database.git:
-                print(f"[!] Not a git repo. Clone first:\n    git clone {database.git} \"{root}\"")
+        if (root / ".git").exists() and git:
+            print(f"[i] Git Pulling: {database.name} ~ {root}")
+            branch = _git_default_branch(root)
+            result = subprocess.run(
+                [git, "-C", str(root), "pull", "-v", "origin", branch],
+                check=False,
+            )
+            if result.returncode != 0:
+                status = result.returncode
             else:
-                print("[!] Not a git repo and no git URL configured.")
-            status = 1
+                print("[i] Git Pull Complete")
             continue
 
-        branch = _git_default_branch(root)
-        result = subprocess.run(
-            ["git", "-C", str(root), "pull", "-v", "origin", branch],
-            check=False,
-        )
-        if result.returncode != 0:
-            status = result.returncode
-        else:
-            print("[i] Git Pull Complete")
+        # Zip-installed trees (no .git): re-download snapshot.
+        print(f"[i] Not a git checkout — re-downloading {database.name} via zip")
+        code = install_exploitdb(root, prefer_git=False, force=True)
+        if code != 0:
+            status = code
     return status
 
 
