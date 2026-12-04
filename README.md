@@ -10,8 +10,8 @@ Windows 네이티브 Python CLI로 [Exploit Database](https://www.exploit-db.com
 ## 요구 사항
 
 - Windows 10/11
-- Python 3.9+
-- Git (DB clone / `searchsploit -u`)
+- Python 3.9+ (소스 설치 시) / portable·winget 빌드는 EXE만으로 동작
+- Git (DB clone / `searchsploit -u`). 없으면 `install.ps1`이 winget으로 Git 설치를 시도하거나, clone만 건너뛰고 RC를 기록합니다.
 - 디스크: Exploit-DB 전체 clone은 **수 GB** 수준일 수 있음
 
 ## 빠른 설치
