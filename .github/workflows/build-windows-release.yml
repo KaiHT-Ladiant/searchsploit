@@ -44,14 +44,27 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
             "${{ inputs.tag }}"
           } else {
             "${{ github.ref_name }}"
           }
           $zip = "dist\SearchSploit-windows-x64.zip"
+          $repo = "${{ github.repository }}"
           if (-not (Test-Path $zip)) { throw "missing $zip" }
-          gh release upload $tag $zip --repo "${{ github.repository }}" --clobber
+          # Tag pushes do not create a GitHub Release. upload only works when one exists.
+          gh release view $tag --repo $repo
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "No GitHub Release for $tag yet; creating it."
+            gh release create $tag $zip --repo $repo --title $tag --notes "Windows portable build of SearchSploit."
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
+          }
+          else {
+            gh release upload $tag $zip --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $tag" }
+          }
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash
           Write-Host "Uploaded $zip to $tag"
           Write-Host "SHA256=$sha"

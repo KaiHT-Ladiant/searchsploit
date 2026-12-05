@@ -7,7 +7,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 _ARRAY_RE = re.compile(
     r'^(files_array|name_array|path_array|git_array|package_array)\+=\("?(.*?)"?\)$'
@@ -76,8 +76,8 @@ def _parse_rc_line(line: str) -> Optional[tuple]:
     return key, value
 
 
-def load_databases(rc_path: Optional[Path] = None) -> List[Database]:
-    """Parse RC file into Database entries; drop missing CSV paths."""
+def parse_rc(rc_path: Optional[Path] = None) -> List[Database]:
+    """Parse RC file into Database entries, including paths whose CSV is missing."""
     path = rc_path or find_rc_file()
     if path is None:
         locations = "\n".join(f'  "{p}"' for p in candidate_rc_paths())
@@ -114,19 +114,46 @@ def load_databases(rc_path: Optional[Path] = None) -> List[Database]:
     count = len(files_array)
     databases: List[Database] = []
     for i in range(count):
-        db = Database(
-            files=files_array[i],
-            path=Path(path_array[i]).expanduser().resolve()
-            if i < len(path_array)
-            else Path("."),
-            name=name_array[i] if i < len(name_array) else f"DB{i}",
-            git=git_array[i] if i < len(git_array) else "",
-            package=package_array[i] if i < len(package_array) else "",
+        databases.append(
+            Database(
+                files=files_array[i],
+                path=Path(path_array[i]).expanduser().resolve()
+                if i < len(path_array)
+                else Path("."),
+                name=name_array[i] if i < len(name_array) else f"DB{i}",
+                git=git_array[i] if i < len(git_array) else "",
+                package=package_array[i] if i < len(package_array) else "",
+            )
         )
-        if db.exists():
-            databases.append(db)
-
     return databases
+
+
+def is_papers(database: Database) -> bool:
+    """True for the exploitdb-papers tree (not the main exploit/shellcode DB)."""
+    haystack = " ".join(
+        (database.files, database.package, database.git, database.name)
+    ).lower()
+    return "paper" in haystack
+
+
+def database_roots(
+    entries: Sequence[Database],
+) -> tuple[Optional[Path], Optional[Path]]:
+    """First exploitdb path and first papers path stored in an RC."""
+    exploitdb: Optional[Path] = None
+    papers: Optional[Path] = None
+    for entry in entries:
+        if is_papers(entry):
+            if papers is None:
+                papers = entry.path
+        elif exploitdb is None:
+            exploitdb = entry.path
+    return exploitdb, papers
+
+
+def load_databases(rc_path: Optional[Path] = None) -> List[Database]:
+    """Parse RC file into Database entries; drop missing CSV paths."""
+    return [db for db in parse_rc(rc_path) if db.exists()]
 
 
 def write_rc(

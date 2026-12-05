@@ -3,7 +3,7 @@
 set -euo pipefail
 
 URLS=(
-  "https://gitlab.com/api/v4/projects/exploit-database%2Fexploitdb/repository/archive.zip?sha=main"
+  "https://gitlab.com/api/v4/projects/40927511/repository/archive.zip?sha=main"
   "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
 )
 

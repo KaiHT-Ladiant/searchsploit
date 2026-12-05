@@ -34,13 +34,15 @@ $PortableExe = Join-Path $ScriptDir "searchsploit.exe"
 $IsPortable = Test-Path $PortableExe
 
 $ExploitDbGit = "https://gitlab.com/exploit-database/exploitdb.git"
+# Numeric project ids. GitLab's group%2Fproject form is decoded by BITS and
+# Invoke-WebRequest (only curl.exe keeps the slash), so those clients 404.
 $ExploitDbZips = @(
-    "https://gitlab.com/api/v4/projects/exploit-database%2Fexploitdb/repository/archive.zip?sha=main",
+    "https://gitlab.com/api/v4/projects/40927511/repository/archive.zip?sha=main",
     "https://gitlab.com/exploit-database/exploitdb/-/archive/main/exploitdb-main.zip"
 )
 $PapersGit = "https://gitlab.com/exploit-database/exploitdb-papers.git"
 $PapersZips = @(
-    "https://gitlab.com/api/v4/projects/exploit-database%2Fexploitdb-papers/repository/archive.zip?sha=main",
+    "https://gitlab.com/api/v4/projects/40927563/repository/archive.zip?sha=main",
     "https://gitlab.com/exploit-database/exploitdb-papers/-/archive/main/exploitdb-papers-main.zip"
 )
 
@@ -180,6 +182,17 @@ function Download-File {
     throw "Download failed for '$Url' -> '$OutFile'. Attempts: $detail"
 }
 
+function Test-InstalledTree([string]$DestPath) {
+    # Papers only has files_papers.csv. Treating every tree as exploitdb made
+    # install.ps1 -Papers delete and re-download that folder every run.
+    foreach ($name in @("files_exploits.csv", "files_shellcodes.csv", "files_papers.csv", ".git")) {
+        if (Test-Path -LiteralPath (Join-Path $DestPath $name)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Install-RepoTree {
     param(
         [string]$DestPath,
@@ -189,12 +202,13 @@ function Install-RepoTree {
         [string]$GitExe
     )
 
-    if (Test-Path (Join-Path $DestPath "files_exploits.csv")) {
-        Write-Host "    Already present: $DestPath"
-        return
-    }
-    if (Test-Path (Join-Path $DestPath ".git")) {
-        Write-Host "    Already cloned: $DestPath (run searchsploit -u to update)"
+    if (Test-InstalledTree $DestPath) {
+        if (Test-Path -LiteralPath (Join-Path $DestPath ".git")) {
+            Write-Host "    Already cloned: $DestPath (run searchsploit -u to update)"
+        }
+        else {
+            Write-Host "    Already present: $DestPath"
+        }
         return
     }
 
@@ -202,6 +216,13 @@ function Install-RepoTree {
     $parent = Split-Path -Parent $DestPath
     if ($parent -and $parent -notmatch '^[A-Za-z]:\\?$') {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+
+    if (Test-Path -LiteralPath $DestPath) {
+        $existing = @(Get-ChildItem -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue)
+        if ($existing.Count -gt 0) {
+            throw "Refusing to overwrite non-empty path '$DestPath'. It is not an Exploit-DB or papers tree."
+        }
     }
 
     $useGit = (-not $PreferZip) -and $GitExe
@@ -234,7 +255,13 @@ function Install-RepoTree {
         Expand-Archive -Path $zipPath -DestinationPath $tmpRoot -Force
         $extracted = Get-ChildItem -Path $tmpRoot -Directory | Select-Object -First 1
         if (-not $extracted) { throw "Zip extract produced no folder for $Label" }
-        if (Test-Path -LiteralPath $DestPath) { Remove-Item -Recurse -Force -LiteralPath $DestPath }
+        if (Test-Path -LiteralPath $DestPath) {
+            $children = @(Get-ChildItem -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue)
+            if ($children.Count -gt 0) {
+                throw "Refusing to overwrite non-empty path '$DestPath'. It is not an Exploit-DB or papers tree."
+            }
+            Remove-Item -LiteralPath $DestPath -Force
+        }
         Move-Item -LiteralPath $extracted.FullName -Destination $DestPath
     }
     finally {
