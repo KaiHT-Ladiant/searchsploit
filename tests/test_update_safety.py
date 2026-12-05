@@ -7,6 +7,8 @@ import re
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from searchsploit import actions, config
 from searchsploit.cli import main
 from searchsploit.config import Database
@@ -93,15 +95,13 @@ def test_install_script_contracts():
 
 def test_release_workflow_creates_missing_release():
     text = Path(".github/workflows/build-windows-release.yml").read_text(encoding="utf-8")
-    assert "gh release view" in text
     assert "gh release create" in text
     assert "gh release upload" in text
-    create_at = text.index("gh release create")
+    assert "release not found" in text
+    assert "gh release view" not in text
     upload_at = text.index("gh release upload")
-    view_at = text.index("gh release view")
-    assert view_at < create_at
-    assert "if ($LASTEXITCODE -ne 0)" in text
-    assert create_at != upload_at
+    create_at = text.index("gh release create")
+    assert upload_at < create_at
 
 
 def test_parse_rc_keeps_missing_csv_paths(tmp_path: Path):
@@ -149,6 +149,76 @@ def test_failed_clone_falls_back_to_zip_for_empty_dest(tmp_path: Path, monkeypat
     monkeypatch.setattr(actions, "_download", fake_download)
     assert actions.install_exploitdb(dest, prefer_git=True, force=False) == 0
     assert (dest / "files_exploits.csv").read_text(encoding="utf-8") == "id\n"
+
+
+def test_swap_restores_live_tree_when_promote_fails(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "exploitdb"
+    dest.mkdir()
+    (dest / "files_exploits.csv").write_text("original", encoding="utf-8")
+    (dest / "keep.txt").write_text("mine", encoding="utf-8")
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    (extracted / "files_exploits.csv").write_text("new", encoding="utf-8")
+    real_rename = Path.rename
+
+    def flaky(self, target):
+        target = Path(target)
+        if ".searchsploit-new" in self.name and target.name == dest.name:
+            raise OSError("promote failed")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", flaky)
+    with pytest.raises(OSError, match="promote failed"):
+        actions._swap_into_dest(extracted, dest, "files_exploits.csv")
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "mine"
+    assert (dest / "files_exploits.csv").read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.glob("exploitdb.searchsploit-bak*")) == []
+
+
+def test_swap_restores_live_tree_when_promote_is_interrupted(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "exploitdb"
+    dest.mkdir()
+    (dest / "files_exploits.csv").write_text("original", encoding="utf-8")
+    (dest / "keep.txt").write_text("mine", encoding="utf-8")
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    (extracted / "files_exploits.csv").write_text("new", encoding="utf-8")
+    real_rename = Path.rename
+
+    def flaky(self, target):
+        target = Path(target)
+        if ".searchsploit-new" in self.name and target.name == dest.name:
+            raise KeyboardInterrupt
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", flaky)
+    with pytest.raises(KeyboardInterrupt):
+        actions._swap_into_dest(extracted, dest, "files_exploits.csv")
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "mine"
+    assert (dest / "files_exploits.csv").read_text(encoding="utf-8") == "original"
+
+
+def test_install_restores_backup_when_dest_lost_its_marker(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "exploitdb"
+    dest.mkdir()
+    (dest / "partial.txt").write_text("torn", encoding="utf-8")
+    backup = tmp_path / "exploitdb.searchsploit-bak"
+    backup.mkdir()
+    (backup / "files_exploits.csv").write_text("original", encoding="utf-8")
+    (backup / "keep.txt").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(
+        actions,
+        "_download",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+
+    assert actions.install_exploitdb(dest, prefer_git=False, force=False) == 0
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "mine"
+    assert (dest / "files_exploits.csv").read_text(encoding="utf-8") == "original"
+    partials = list(tmp_path.glob("exploitdb.searchsploit-partial*"))
+    assert len(partials) == 1
+    assert (partials[0] / "partial.txt").read_text(encoding="utf-8") == "torn"
+    assert not backup.exists()
 
 
 def test_failed_download_keeps_existing_snapshot(tmp_path: Path, monkeypatch):

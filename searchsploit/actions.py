@@ -223,28 +223,109 @@ def _can_replace_snapshot(dest: Path, marker: str) -> bool:
     return (dest / marker).is_file()
 
 
-def _swap_into_dest(extracted: Path, dest: Path) -> None:
-    """Move extracted onto dest. dest is removed only after the new tree is in place."""
+def _sibling_path(dest: Path, tag: str) -> Path:
+    """A path next to dest that does not exist yet."""
+    parent = dest.parent
+    base = dest.name + tag
+    candidate = parent / base
+    if not candidate.exists():
+        return candidate
+    for index in range(1000):
+        candidate = parent / f"{base}-{index}"
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError(f"No free path next to {dest}")
+
+
+def _owned_siblings(dest: Path, tag: str) -> List[Path]:
+    parent = dest.parent
+    if not parent.is_dir():
+        return []
+    prefix = dest.name + tag
+    found: List[Path] = []
+    for child in parent.iterdir():
+        if not child.is_dir() or child.resolve() == dest.resolve():
+            continue
+        if child.name == prefix or child.name.startswith(prefix + "-"):
+            found.append(child)
+    return found
+
+
+def _restore_interrupted_swap(dest: Path, marker: str) -> None:
+    """Put a live tree back if a previous swap left it in a backup sibling.
+
+    The configured path is never deleted here. A partial directory is renamed
+    aside, and the backup is renamed back onto dest.
+    """
+    if _is_git_checkout(dest):
+        return
+    backups = _owned_siblings(dest, ".searchsploit-bak")
+    staged = _owned_siblings(dest, ".searchsploit-new")
+    if dest.is_dir() and (dest / marker).is_file():
+        for leftover in backups + staged:
+            shutil.rmtree(leftover, ignore_errors=True)
+        return
+    for backup in backups:
+        if not (backup / marker).is_file():
+            continue
+        if dest.exists():
+            dest.rename(_sibling_path(dest, ".searchsploit-partial"))
+        if not dest.exists():
+            backup.rename(dest)
+            print(f"[i] Restored {dest} from an interrupted update.")
+        for leftover in staged:
+            shutil.rmtree(leftover, ignore_errors=True)
+        return
+
+
+def _swap_into_dest(extracted: Path, dest: Path, marker: str = "") -> None:
+    """Replace dest with extracted without dropping the live tree on failure.
+
+    The new tree is staged beside dest and checked before dest is renamed.
+    Promoting the stage is a same-directory rename. If that rename fails, or
+    the process is interrupted, the previous tree is renamed back. dest is
+    never removed with rmtree.
+    """
     if _is_git_checkout(dest):
         raise RuntimeError(f"Refusing to replace git checkout: {dest}")
     dest.parent.mkdir(parents=True, exist_ok=True)
+
+    staging = _sibling_path(dest, ".searchsploit-new")
+    try:
+        shutil.move(str(extracted), str(staging))
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    if marker and not (staging / marker).is_file():
+        shutil.rmtree(staging, ignore_errors=True)
+        raise RuntimeError(f"Staged tree is missing {marker}")
+
     if not dest.exists():
-        shutil.move(str(extracted), str(dest))
+        try:
+            staging.rename(dest)
+        except BaseException:
+            if not dest.exists() and staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
         return
 
-    backup = dest.with_name(dest.name + ".searchsploit-bak")
-    if backup.exists():
-        unique = Path(tempfile.mkdtemp(prefix=dest.name + ".searchsploit-bak-", dir=str(dest.parent)))
-        unique.rmdir()
-        backup = unique
-    dest.rename(backup)
+    backup = _sibling_path(dest, ".searchsploit-bak")
+    moved_aside = False
     try:
-        shutil.move(str(extracted), str(dest))
-    except Exception:
-        if dest.exists():
-            shutil.rmtree(dest)
-        if backup.exists() and not dest.exists():
-            backup.rename(dest)
+        dest.rename(backup)
+        moved_aside = True
+        staging.rename(dest)
+    except BaseException:
+        if moved_aside and not dest.exists() and backup.exists():
+            try:
+                backup.rename(dest)
+            except OSError as restore_exc:
+                raise RuntimeError(
+                    f"Could not restore {dest} from {backup}: {restore_exc}"
+                ) from restore_exc
+        if staging.exists() and staging != dest:
+            shutil.rmtree(staging, ignore_errors=True)
         raise
     shutil.rmtree(backup, ignore_errors=True)
 
@@ -307,7 +388,7 @@ def _clone_into(git: str, url: str, dest: Path, marker: str) -> bool:
         if not _can_replace_snapshot(dest, marker):
             print(f"[!] Refusing to replace {dest} with the cloned tree.")
             return False
-        _swap_into_dest(clone_dest, dest)
+        _swap_into_dest(clone_dest, dest, marker)
         return True
     except Exception as exc:  # noqa: BLE001 - caller falls back to zip
         print(f"[!] Clone could not be installed: {exc}")
@@ -341,6 +422,7 @@ def install_snapshot(
     directory before dest is replaced.
     """
     dest = Path(dest)
+    _restore_interrupted_swap(dest, marker)
     marker_path = dest / marker
     if marker_path.is_file() and not force:
         print(f"[i] {label} already present: {dest}")
@@ -373,7 +455,7 @@ def install_snapshot(
         tmp, extracted = _download_and_extract(urls, marker)
         if not _can_replace_snapshot(dest, marker):
             raise RuntimeError(f"Refusing to replace {dest}")
-        _swap_into_dest(extracted, dest)
+        _swap_into_dest(extracted, dest, marker)
     except Exception as exc:  # noqa: BLE001 - surface download errors to user
         print(f"[!] Failed to download/extract {label}: {exc}")
         return 1
