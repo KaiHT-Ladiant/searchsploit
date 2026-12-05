@@ -273,6 +273,18 @@ def run_search(
     return 0
 
 
+def _setup_without_second_download(
+    exploitdb_path: Optional[Path],
+    *,
+    papers_path: Optional[Path],
+) -> int:
+    """Install the snapshot once. Do not run update_databases afterwards."""
+    code = actions.setup_databases(exploitdb_path, papers_path=papers_path)
+    if code == 0:
+        print("[i] Snapshot is current; not downloading it again.")
+    return code
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
@@ -288,22 +300,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         return actions.setup_databases(dest)
 
     # Update does not require existing CSVs (user may fix paths after),
-    # but still needs RC. Fall back to listing unique paths from RC even if empty.
+    # but still needs RC. A setup done from -u already fetched the current
+    # snapshot, so it must not immediately download that snapshot again.
     if args.update:
+        db_path = Path(args.db_path) if args.db_path else None
         try:
-            databases = config.load_databases()
+            configured = config.parse_rc()
         except FileNotFoundError:
             print("[!] No RC/DB yet — running setup first.")
-            code = actions.setup_databases(Path(args.db_path) if args.db_path else None)
-            if code != 0:
-                return code
-            databases = config.load_databases()
+            return _setup_without_second_download(db_path, papers_path=None)
+
+        databases = [db for db in configured if db.exists()]
         if not databases:
             print("[!] No local CSV databases detected — running setup.")
-            code = actions.setup_databases(Path(args.db_path) if args.db_path else None)
-            if code != 0:
-                return code
-            databases = config.load_databases()
+            edb, papers = config.database_roots(configured)
+            if db_path is not None:
+                edb = db_path
+            return _setup_without_second_download(edb, papers_path=papers)
         return actions.update_databases(databases)
 
     databases = _load_dbs_or_exit()
