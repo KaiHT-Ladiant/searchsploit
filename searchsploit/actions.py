@@ -237,16 +237,32 @@ def _sibling_path(dest: Path, tag: str) -> Path:
     raise RuntimeError(f"No free path next to {dest}")
 
 
+def _is_tagged_name(child_name: str, dest_name: str, tag: str) -> bool:
+    """Match our sibling tags even when Windows kept a different path casing.
+
+    After a swap moves the live folder aside, the RC path no longer exists, so
+    resolve() keeps the configured spelling. The backup was named from the
+    on-disk spelling. Those strings differ only by case.
+    """
+    folded = child_name.casefold()
+    prefix = (dest_name + tag).casefold()
+    return folded == prefix or folded.startswith(prefix + "-")
+
+
 def _owned_siblings(dest: Path, tag: str) -> List[Path]:
     parent = dest.parent
     if not parent.is_dir():
         return []
-    prefix = dest.name + tag
     found: List[Path] = []
     for child in parent.iterdir():
-        if not child.is_dir() or child.resolve() == dest.resolve():
+        if not child.is_dir():
             continue
-        if child.name == prefix or child.name.startswith(prefix + "-"):
+        try:
+            if child.resolve() == dest.resolve():
+                continue
+        except OSError:
+            pass
+        if _is_tagged_name(child.name, dest.name, tag):
             found.append(child)
     return found
 

@@ -221,6 +221,24 @@ def test_install_restores_backup_when_dest_lost_its_marker(tmp_path: Path, monke
     assert not backup.exists()
 
 
+def test_install_restores_backup_when_only_the_case_differs(tmp_path: Path, monkeypatch):
+    dest = tmp_path / "ExploitDB"
+    backup = tmp_path / "exploitdb.searchsploit-bak"
+    backup.mkdir()
+    (backup / "files_exploits.csv").write_text("original", encoding="utf-8")
+    (backup / "keep.txt").write_text("mine", encoding="utf-8")
+    monkeypatch.setattr(
+        actions,
+        "_download",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+
+    assert actions.install_exploitdb(dest, prefer_git=False, force=False) == 0
+    assert (dest / "keep.txt").read_text(encoding="utf-8") == "mine"
+    assert (dest / "files_exploits.csv").read_text(encoding="utf-8") == "original"
+    assert not backup.exists()
+
+
 def test_failed_download_keeps_existing_snapshot(tmp_path: Path, monkeypatch):
     dest = tmp_path / "exploitdb"
     dest.mkdir()
